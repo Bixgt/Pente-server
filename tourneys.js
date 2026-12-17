@@ -25,7 +25,7 @@ const KEEP_MS = 45 * 24 * 3600e3, EVICT_MS = 30 * 60e3;      // en el almacén s
 
 module.exports = function makeTourneys(ctx) {
   const { send, cleanName, cleanDev, cleanChat, newToken, newCode, presence, friendsDb, dailyUid, makeRoom, rooms, store, closeRoom } = ctx;
-  const pusher = ctx.push || { enabled: false, send: async () => 0 }, pushOnce = ctx.pushOnce || (() => true);
+  const pusher = ctx.push || { enabled: false, send: async () => 0, broadcast: async () => 0 }, pushOnce = ctx.pushOnce || (() => true);
   const map = new Map(), loading = new Map(), safe = (p) => Promise.resolve(p).catch(() => null);
   let lastPrune = 0;
   const err = (ws, code, detail) => send(ws, { t: 'terror', code, detail });
@@ -420,6 +420,13 @@ module.exports = function makeTourneys(ctx) {
         map.set(slot.code, T); await save(T);
       }
       T.touched = now;
+      /* Recordatorio (una sola vez por evento): al abrirse la inscripción, una hora antes del arranque, se avisa a quienes tengan prendidos los avisos de torneos y todavía no se anotaron. */
+      if (T.status === 'open' && T.ev && !T.ev.rem && pusher.enabled && now >= slot.openAt && now < slot.startAt - 10 * 60e3) {
+        T.ev.rem = now; await save(T);                                        // se marca ANTES de mandar: si algo falla no se repite el aviso
+        const mins = Math.round((slot.startAt - now) / 60e3), hs = new Date(slot.startAt + ART_MS).getUTCHours();
+        const cuando = mins >= 55 ? 'En una hora' : 'En ' + mins + ' minutos';
+        pusher.broadcast('tourney', { title: slot.name + ' a las ' + hs + ':00', body: cuando + ' comienza el evento. ¡No te olvides de unirte!', url: './?t=' + T.code, tag: 'ev-' + T.code }, T.players.map((p) => p.uid).filter(Boolean), 3000).catch(() => {});
+      }
       if (T.status === 'open' && now >= slot.startAt) {
         const plr = T.players.filter((p) => !p.spec);
         if (plr.length < EV_MIN) { await closeNow(T, 'noplayers'); return; }

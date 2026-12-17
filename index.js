@@ -157,6 +157,29 @@ function createPenteServer(config) {
     });
   }
 
+  /* Porcentaje de logros: cuenta, entre las cuentas que ya jugaron, cuántas tienen cada logro (stats.ach.u). Se guarda en memoria 30 minutos. */
+  let achCache = { at: 0, v: null }, achBusy = null;
+  async function achStats() {
+    if (achCache.v && Date.now() - achCache.at < 30 * 60e3) return achCache.v;
+    if (!sbUrl || !sbService) return { n: 0, c: {} };
+    if (achBusy) return achBusy;
+    achBusy = (async () => {
+      const c = {}; let n = 0;
+      for (let off = 0; off < 50000; off += 1000) {
+        const r = await fetch(sbUrl + '/rest/v1/profiles?select=u:stats->ach->u,x:stats->xp->>t&order=id&limit=1000&offset=' + off, { headers: svcHeaders() });
+        if (!r.ok) throw new Error('sb ' + r.status);
+        const rows = await r.json(); if (!Array.isArray(rows)) throw new Error('bad rows');
+        rows.forEach((row) => {
+          const u = Array.isArray(row.u) ? row.u : [], played = Number(row.x) > 0 || u.length > 0; if (!played) return;
+          n++; new Set(u.filter((id) => typeof id === 'string' && id.length <= 20)).forEach((id) => { c[id] = (c[id] || 0) + 1; });
+        });
+        if (rows.length < 1000) break;
+      }
+      achCache = { at: Date.now(), v: { n, c } }; return achCache.v;
+    })().finally(() => { achBusy = null; });
+    return achBusy;
+  }
+
   const httpServer = http.createServer((req, res) => {
     // /health sirve para "despertar" al servidor cuando el plan gratuito lo durmió, y para monitoreo.
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -166,6 +189,9 @@ function createPenteServer(config) {
       if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
       if (!okOrigin || req.method !== 'POST') { res.writeHead(403, cors); return res.end(); }
       return onLoginHttp(req, res, cors);
+    }
+    if (req.url === '/ach-stats') {                                    // cuántas cuentas tiene cada logro (solo conteos, sin nombres). Se recalcula cada 30 minutos.
+      return achStats().then((o) => { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=900' }); res.end(JSON.stringify(o)); }).catch(() => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ n: 0, c: {} })); });
     }
     if (req.url === '/health' || req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
